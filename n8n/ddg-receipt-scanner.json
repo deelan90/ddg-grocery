@@ -1,0 +1,318 @@
+{
+  "name": "DDG — Receipt Scanner",
+  "nodes": [
+    {
+      "id": "ddg00021-0000-4000-8000-000000000021",
+      "name": "Photo in",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ddg-receipt-scan",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "https://deelan90.github.io"
+        }
+      },
+      "webhookId": "ddg-receipt-scan"
+    },
+    {
+      "id": "ddg00022-0000-4000-8000-000000000022",
+      "name": "Build request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Turns the photo(s) from the app into one request for Gemini.\nconst b = $json.body || $json;\nconst images = (b.images || []).slice(0, 4).filter(i => i && /^image\\/(jpeg|png|webp)$/.test(i.mime) && typeof i.data === 'string');\nif (!images.length) throw new Error('No receipt photo received');\nconst known = (b.known || []).slice(0, 400).map(s => String(s).slice(0, 120));\nconst prompt = `Read this Australian grocery receipt. If there are several photos, they are parts of ONE receipt from top to bottom: don't repeat lines where the photos overlap.\n\nReturn one entry per purchased product:\n- raw: the text printed on the receipt\n- name: a readable product name with abbreviations expanded, without the price\n- match: the entry from KNOWN PRODUCTS that is clearly the same product, copied exactly. Use an empty string if none is, or you are unsure.\n- qty: the number bought, or the weight in kg for items sold by weight\n- unit: \"ea\", or \"kg\" for items sold by weight\n- total: what was paid for the line in dollars, after any discount printed for that line\n- category: the best fit\n\nDon't list subtotals, totals, GST, rounding, payment, change or loyalty points. Subtract a discount line from the product above it instead of listing it.\ndate is the purchase date as YYYY-MM-DD (receipts print day first). Use an empty string if you can't read it.\ntotal is the amount paid. Never invent lines you can't read.\n\nKNOWN PRODUCTS:\n${known.join('\\n')}`;\nconst str = { type: 'STRING' }, num = { type: 'NUMBER' };\nreturn [{ json: {\n  contents: [{ parts: [{ text: prompt }, ...images.map(i => ({ inline_data: { mime_type: i.mime, data: i.data } }))] }],\n  generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: { type: 'OBJECT',\n    properties: { store: str, date: str, total: num, items: { type: 'ARRAY', items: { type: 'OBJECT',\n      properties: { raw: str, name: str, match: str, qty: num, unit: { type: 'STRING', enum: ['ea', 'kg'] }, total: num,\n        category: { type: 'STRING', enum: ['Fruit & Vegetables', 'Meat & Seafood', 'Dairy, Eggs & Fridge', 'Bakery', 'Deli', 'Pantry', 'Frozen', 'Drinks', 'Chips, Chocolates & Snacks', 'Household', 'Health & Beauty', 'Pet'] } },\n      required: ['raw', 'name', 'match', 'qty', 'unit', 'total', 'category'] } } },\n    required: ['store', 'date', 'total', 'items'] } }\n} }];\n"
+      }
+    },
+    {
+      "id": "ddg00023-0000-4000-8000-000000000023",
+      "name": "Read with Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "notes": "Reuse the Gemini key credential from your weekly insights workflow."
+    },
+    {
+      "id": "ddg00024-0000-4000-8000-000000000024",
+      "name": "Check answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Passes Gemini's reading back to the app, or a clear error the app can act on.\nconst j = $input.first().json;\nconst t = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');\ntry {\n  const r = JSON.parse(t);\n  if (!Array.isArray(r.items) || !r.items.length) throw new Error('No products found in the photo');\n  return [{ json: { ok: true, receipt: r } }];\n} catch (e) {\n  const code = (String(j.error?.stack || j.error?.message || '').match(/status code (\\d{3})/) || [])[1];\n  const why = code === '429' ? 'Gemini limit reached, try again later' : code ? 'Gemini error ' + code\n    : j.error ? 'couldn\\'t reach Gemini' : t ? e.message : 'Gemini gave no answer';\n  return [{ json: { ok: false, error: String(why).slice(0, 300) } }];\n}\n"
+      }
+    },
+    {
+      "id": "ddg00025-0000-4000-8000-000000000025",
+      "name": "Send to app",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "ddg00031-0000-4000-8000-000000000031",
+      "name": "Receipt to save",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        260
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ddg-receipt-save",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "https://deelan90.github.io"
+        }
+      },
+      "webhookId": "ddg-receipt-save"
+    },
+    {
+      "id": "ddg00032-0000-4000-8000-000000000032",
+      "name": "Save receipt",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT ingest_receipt($1::jsonb) AS result;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.body)] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "notes": "Select your existing 'Postgres account' credential.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "ddg00033-0000-4000-8000-000000000033",
+      "name": "Saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.result) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "ddg00034-0000-4000-8000-000000000034",
+      "name": "Not saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        380
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\":false,\"error\":\"the database couldn't save it. Open the failed run in n8n for details\"}",
+        "options": {
+          "responseCode": 500
+        }
+      }
+    },
+    {
+      "id": "ddg00035-0000-4000-8000-000000000035",
+      "name": "Rebuild data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_build_object('stats',(SELECT row_to_json(s) FROM (SELECT count(*) AS orders, round(sum(total_amount),2) AS total_spent, round(avg(total_amount),2) AS avg_order, min(order_date)::date AS first_order, max(order_date)::date AS last_order FROM orders) s),'categories',(SELECT json_agg(c) FROM (SELECT i.category, round(sum(oli.total_item_price),2) AS spent, count(DISTINCT oli.order_id) AS orders, count(DISTINCT oli.item_id) AS products FROM order_line_items oli JOIN items i ON i.item_id=oli.item_id GROUP BY i.category) c),'burndown',(SELECT json_agg(b) FROM (SELECT cm.product_name, i.category, i.brand, cm.observed_intervals AS seen, cm.last_purchased::date AS last_bought, round(cm.avg_days_between,1) AS avg_days FROM consumption_metrics cm JOIN items i ON i.item_id=cm.item_id WHERE cm.observed_intervals>=2) b),'catalog',(SELECT json_agg(p) FROM (SELECT i.category, i.brand, i.product_name, count(*) AS orders_count, round(sum(oli.total_item_price),2) AS total_spent, min(o.order_date)::date AS first_buy, max(o.order_date)::date AS last_buy FROM items i JOIN order_line_items oli ON oli.item_id=i.item_id JOIN orders o ON o.order_id=oli.order_id GROUP BY i.item_id, i.category, i.brand, i.product_name) p),'orders',(SELECT json_agg(r) FROM (SELECT o.order_date::date AS d, o.coles_order_number AS ordno, o.total_amount AS amt, (SELECT count(*) FROM order_line_items x WHERE x.order_id=o.order_id) AS items FROM orders o ORDER BY o.order_date DESC) r),'monthly',(SELECT json_agg(m) FROM (SELECT to_char(date_trunc('month',order_date),'YYYY-MM') AS ym, round(sum(total_amount),2) AS spent, count(*) AS orders FROM orders GROUP BY 1 ORDER BY 1) m)) AS data;",
+        "options": {}
+      },
+      "notes": "Select your existing 'Postgres account' credential."
+    },
+    {
+      "id": "ddg00036-0000-4000-8000-000000000036",
+      "name": "Publish to app",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "edit",
+        "owner": {
+          "__rl": true,
+          "value": "deelan90",
+          "mode": "name"
+        },
+        "repository": {
+          "__rl": true,
+          "value": "ddg-grocery",
+          "mode": "name"
+        },
+        "filePath": "data.json",
+        "fileContent": "={{ JSON.stringify($json.data) }}",
+        "commitMessage": "Receipt scanned"
+      },
+      "notes": "Reuse the GitHub credential from your dashboard publish workflow."
+    }
+  ],
+  "connections": {
+    "Photo in": {
+      "main": [
+        [
+          {
+            "node": "Build request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build request": {
+      "main": [
+        [
+          {
+            "node": "Read with Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read with Gemini": {
+      "main": [
+        [
+          {
+            "node": "Check answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check answer": {
+      "main": [
+        [
+          {
+            "node": "Send to app",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receipt to save": {
+      "main": [
+        [
+          {
+            "node": "Save receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save receipt": {
+      "main": [
+        [
+          {
+            "node": "Saved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Saved": {
+      "main": [
+        [
+          {
+            "node": "Rebuild data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rebuild data": {
+      "main": [
+        [
+          {
+            "node": "Publish to app",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Australia/Brisbane",
+    "errorWorkflow": "q3xiHf4aE9xNq0SQ"
+  },
+  "pinData": {}
+}

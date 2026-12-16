@@ -1,0 +1,286 @@
+{
+  "name": "DDG — Out-of-Stock Corrections",
+  "nodes": [
+    {
+      "id": "ddg00001-0000-4000-8000-000000000001",
+      "name": "Coles emails",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "nothing",
+        "format": "resolved",
+        "options": {
+          "customEmailConfig": "[[\"FROM\", \"coles.com.au\"]]",
+          "forceReconnect": 60
+        }
+      },
+      "notes": "Use the same IMAP credential as your Coles import. It doesn't mark emails as read, so it can't get in the way of that import."
+    },
+    {
+      "id": "ddg00002-0000-4000-8000-000000000002",
+      "name": "Every 6 hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6,
+              "triggerAtMinute": 20
+            }
+          ]
+        }
+      },
+      "notes": "Catches corrections that arrived before their order was imported."
+    },
+    {
+      "id": "ddg00003-0000-4000-8000-000000000003",
+      "name": "Read Coles emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Reads two kinds of Coles email:\n//   confirmation  -> which product numbers were in the order\n//   out-of-stock  -> what was ordered vs supplied, plus any substitutes\n// An out-of-stock email it can't read is passed on as an error, so the run fails and you get an alert.\n// The other emails in the batch still go through first.\nconst decode = s => String(s || '')\n  .replace(/&#(\\d+);/g, (_, n) => String.fromCodePoint(+n))\n  .replace(/&quot;/g, '\"').replace(/&apos;/g, \"'\").replace(/&nbsp;/g, ' ')\n  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');\n\nfunction parseConfirmation(html, orderNumber) {\n  const products = [];\n  for (const m of html.matchAll(/data-refresh=([\"'])\\s*(\\{[\\s\\S]*?\\})\\s*\\1/g)) {\n    const blk = decode(m[2]);\n    const f = k => { const r = blk.match(new RegExp('(?:^|[^A-Za-z])' + k + ':\\\\s*\"([^\"]*)\"')); return r ? r[1].trim() : ''; };\n    if (!f('partNumber')) continue;\n    products.push({ part_number: f('partNumber'), name: f('catEntryName'), brand: f('manufacturerName'), size: f('sizeDescription'),\n      ids: [...new Set([f('itemId'), f('catEntryId'), f('productId'), f('partNumber')].filter(Boolean))] });\n  }\n  return { kind: 'products', order_number: orderNumber, products };\n}\n\nfunction parseOutOfStock(html, orderNumber, emailId) {\n  const lines = decode(html.replace(/<!--[\\s\\S]*?-->/g, ' ').replace(/<(style|script|head)[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<img[^>]*productimages\\/[^\"'>]*?(\\d{4,})[^\"'>\\/]*\\.(?:jpe?g|png)[^>]*>/gi, '\\n[[$1]]\\n')\n    .replace(/<[^>]+>/g, '\\n')).split('\\n').map(s => s.replace(/[\\s\\u00a0|]+/g, ' ').trim()).filter(Boolean);\n  const items = []; let mode = '', cur = null;\n  for (const l of lines) {\n    let m;\n    if (/^What you ordered$/i.test(l)) { mode = 'ordered'; cur = null; }\n    else if (/^What we.{1,3}ve substituted$/i.test(l)) { mode = 'sub'; cur = null; }\n    else if ((m = l.match(/^\\[\\[(\\d+)\\]\\]$/))) cur = { part_number: m[1], name: '' };\n    else if (cur && (m = l.match(/^Ordered:\\s*([\\d.]+)/i))) cur.ordered = +m[1];\n    else if (cur && (m = l.match(/^Supplied:\\s*([\\d.]+)/i))) {\n      cur.supplied = +m[1];\n      if (mode === 'ordered') items.push({ ...cur, substitutes: [] });\n      else if (mode === 'sub' && items.length) items[items.length - 1].substitutes.push(cur);\n      cur = null;\n    }\n    else if (cur && !cur.name) cur.name = l;\n  }\n  if (!items.length || items.some(i => !i.name || !(i.ordered > 0) || i.supplied > i.ordered))\n    throw new Error('Could not read the out-of-stock email for order ' + orderNumber + '. Coles may have changed its layout.');\n  return { kind: 'stock', order_number: orderNumber, email_id: emailId || null, items };\n}\n\nconst out = [];\nfor (const { json: j } of $input.all()) {\n  const html = j.html || j.textHtml || j.textAsHtml || '';\n  const subject = String(j.subject || '');\n  const no = (subject.match(/(\\d{8,10})/) || [])[1];\n  if (!no) continue;\n  if (/out-of-stock/i.test(subject)) {\n    try { out.push(parseOutOfStock(html, no, j.messageId || j.id)); }\n    catch (e) { out.push({ kind: 'error', order_number: no, message: e.message }); }\n  }\n  else if (/has been confirmed/i.test(subject)) { const p = parseConfirmation(html, no); if (p.products.length) out.push(p); }\n}\n// Confirmations first, so product numbers are known before corrections run. Errors last.\nconst rank = { products: 0, stock: 1, error: 2 };\nout.sort((a, b) => rank[a.kind] - rank[b.kind]);\nreturn out.map(p => ({ json: { payload: JSON.stringify(p) } }));\n"
+      }
+    },
+    {
+      "id": "ddg00004-0000-4000-8000-000000000004",
+      "name": "Correct the order",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT apply_stock_email($1::jsonb) AS result;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "notes": "Select your existing 'Postgres account' credential."
+    },
+    {
+      "id": "ddg00005-0000-4000-8000-000000000005",
+      "name": "Retry waiting corrections",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        480,
+        220
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT retry_stock_adjustments() AS result;",
+        "options": {}
+      },
+      "notes": "Select your existing 'Postgres account' credential."
+    },
+    {
+      "id": "ddg00006-0000-4000-8000-000000000006",
+      "name": "Count changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { changed: $input.all().reduce((s, i) => s + Number((i.json.result || {}).changed || 0), 0) } }];"
+      }
+    },
+    {
+      "id": "ddg00007-0000-4000-8000-000000000007",
+      "name": "Anything changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.changed }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "ddg00008-0000-4000-8000-000000000008",
+      "name": "Rebuild data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1160,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_build_object('stats',(SELECT row_to_json(s) FROM (SELECT count(*) AS orders, round(sum(total_amount),2) AS total_spent, round(avg(total_amount),2) AS avg_order, min(order_date)::date AS first_order, max(order_date)::date AS last_order FROM orders) s),'categories',(SELECT json_agg(c) FROM (SELECT i.category, round(sum(oli.total_item_price),2) AS spent, count(DISTINCT oli.order_id) AS orders, count(DISTINCT oli.item_id) AS products FROM order_line_items oli JOIN items i ON i.item_id=oli.item_id GROUP BY i.category) c),'burndown',(SELECT json_agg(b) FROM (SELECT cm.product_name, i.category, i.brand, cm.observed_intervals AS seen, cm.last_purchased::date AS last_bought, round(cm.avg_days_between,1) AS avg_days FROM consumption_metrics cm JOIN items i ON i.item_id=cm.item_id WHERE cm.observed_intervals>=2) b),'catalog',(SELECT json_agg(p) FROM (SELECT i.category, i.brand, i.product_name, count(*) AS orders_count, round(sum(oli.total_item_price),2) AS total_spent, min(o.order_date)::date AS first_buy, max(o.order_date)::date AS last_buy FROM items i JOIN order_line_items oli ON oli.item_id=i.item_id JOIN orders o ON o.order_id=oli.order_id GROUP BY i.item_id, i.category, i.brand, i.product_name) p),'orders',(SELECT json_agg(r) FROM (SELECT o.order_date::date AS d, o.coles_order_number AS ordno, o.total_amount AS amt, (SELECT count(*) FROM order_line_items x WHERE x.order_id=o.order_id) AS items FROM orders o ORDER BY o.order_date DESC) r),'monthly',(SELECT json_agg(m) FROM (SELECT to_char(date_trunc('month',order_date),'YYYY-MM') AS ym, round(sum(total_amount),2) AS spent, count(*) AS orders FROM orders GROUP BY 1 ORDER BY 1) m)) AS data;",
+        "options": {}
+      },
+      "notes": "Select your existing 'Postgres account' credential."
+    },
+    {
+      "id": "ddg00009-0000-4000-8000-000000000009",
+      "name": "Publish to app",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        1380,
+        100
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "edit",
+        "owner": {
+          "__rl": true,
+          "value": "deelan90",
+          "mode": "name"
+        },
+        "repository": {
+          "__rl": true,
+          "value": "ddg-grocery",
+          "mode": "name"
+        },
+        "filePath": "data.json",
+        "fileContent": "={{ JSON.stringify($json.data) }}",
+        "commitMessage": "Out-of-stock corrections"
+      },
+      "notes": "Reuse the GitHub credential from your dashboard publish workflow."
+    }
+  ],
+  "connections": {
+    "Coles emails": {
+      "main": [
+        [
+          {
+            "node": "Read Coles emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Coles emails": {
+      "main": [
+        [
+          {
+            "node": "Correct the order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Correct the order": {
+      "main": [
+        [
+          {
+            "node": "Count changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 6 hours": {
+      "main": [
+        [
+          {
+            "node": "Retry waiting corrections",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry waiting corrections": {
+      "main": [
+        [
+          {
+            "node": "Count changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count changes": {
+      "main": [
+        [
+          {
+            "node": "Anything changed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything changed?": {
+      "main": [
+        [
+          {
+            "node": "Rebuild data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rebuild data": {
+      "main": [
+        [
+          {
+            "node": "Publish to app",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Australia/Brisbane",
+    "errorWorkflow": "q3xiHf4aE9xNq0SQ"
+  },
+  "pinData": {}
+}
