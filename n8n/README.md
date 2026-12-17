@@ -35,7 +35,8 @@ Optional: enable **Send email (optional)** after adding your Gmail login and add
 
 1. **Back up first:** `docker exec opdeeplex-postgres pg_dump -U grocery grocery > grocery-backup.sql`
 2. **Add the functions:** `docker exec -i opdeeplex-postgres psql -U grocery -d grocery < 03-receipts-and-stock.sql`
-3. **Import both workflows** into n8n, and select your existing logins in each step that needs one: Postgres, IMAP, Gemini and GitHub.
+3. **Import both workflows** into n8n, and select your existing logins in each step that needs one: Postgres, IMAP and Gemini.
+   Both finish by calling your **DDG — Publish Dashboard** workflow.
 4. **Publish both workflows.**
 5. **In the app**, open **Settings** and set **n8n address** to your HTTPS Tailscale address. Your phone needs Tailscale on.
 
