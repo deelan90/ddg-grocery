@@ -117,11 +117,11 @@ BEGIN
             WHERE order_number = p_order_number AND kind = 'short' AND part_number = a.for_part AND status = 'applied';
             IF NOT FOUND THEN CONTINUE; END IF;
 
+            -- By product id only: the same name can cover two sizes (Pauls Pure Cream 300mL and 600mL)
             SELECT * INTO cp FROM coles_order_products WHERE part_number = a.part_number ORDER BY order_number DESC LIMIT 1;
             SELECT i.item_id INTO v_item
             FROM items i LEFT JOIN order_line_items l USING (item_id) LEFT JOIN orders o USING (order_id)
             WHERE i.product_key = ANY (COALESCE(cp.product_keys,'{}') || ARRAY['coles:'||a.part_number, 'COLES-'||a.part_number])
-               OR (cp.part_number IS NOT NULL AND ddg_norm(i.product_name) = ddg_norm(cp.product_name) AND ddg_norm(i.brand) = ddg_norm(cp.brand))
                OR ddg_norm(i.product_name) = ddg_norm(a.email_name)
             GROUP BY i.item_id ORDER BY max(o.order_date) DESC NULLS LAST LIMIT 1;
             IF v_item IS NULL THEN
@@ -171,7 +171,7 @@ BEGIN
     IF payload->>'kind' = 'products' THEN
         INSERT INTO coles_order_products (order_number, part_number, product_name, brand, size_text, product_keys)
         SELECT v_no, p->>'part_number', p->>'name', COALESCE(p->>'brand',''), COALESCE(p->>'size',''),
-               ARRAY(SELECT 'coles:'||x FROM jsonb_array_elements_text(p->'ids') x)
+               ARRAY(SELECT pre||x FROM jsonb_array_elements_text(p->'ids') x, unnest(ARRAY['COLES-','coles:']) pre)
         FROM jsonb_array_elements(payload->'products') p
         WHERE COALESCE(p->>'part_number','') <> ''
         ON CONFLICT (order_number, part_number) DO UPDATE
