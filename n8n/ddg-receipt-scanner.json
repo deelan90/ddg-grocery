@@ -168,48 +168,34 @@
       }
     },
     {
-      "id": "ddg00035-0000-4000-8000-000000000035",
-      "name": "Rebuild data",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
+      "id": "ddg00036-0000-4000-8000-000000000036",
+      "name": "Publish to app",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         660,
         200
       ],
       "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT json_build_object('stats',(SELECT row_to_json(s) FROM (SELECT count(*) AS orders, round(sum(total_amount),2) AS total_spent, round(avg(total_amount),2) AS avg_order, min(order_date)::date AS first_order, max(order_date)::date AS last_order FROM orders) s),'categories',(SELECT json_agg(c) FROM (SELECT i.category, round(sum(oli.total_item_price),2) AS spent, count(DISTINCT oli.order_id) AS orders, count(DISTINCT oli.item_id) AS products FROM order_line_items oli JOIN items i ON i.item_id=oli.item_id GROUP BY i.category) c),'burndown',(SELECT json_agg(b) FROM (SELECT cm.product_name, i.category, i.brand, cm.observed_intervals AS seen, cm.last_purchased::date AS last_bought, round(cm.avg_days_between,1) AS avg_days FROM consumption_metrics cm JOIN items i ON i.item_id=cm.item_id WHERE cm.observed_intervals>=2) b),'catalog',(SELECT json_agg(p) FROM (SELECT i.category, i.brand, i.product_name, count(*) AS orders_count, round(sum(oli.total_item_price),2) AS total_spent, min(o.order_date)::date AS first_buy, max(o.order_date)::date AS last_buy FROM items i JOIN order_line_items oli ON oli.item_id=i.item_id JOIN orders o ON o.order_id=oli.order_id GROUP BY i.item_id, i.category, i.brand, i.product_name) p),'orders',(SELECT json_agg(r) FROM (SELECT o.order_date::date AS d, o.coles_order_number AS ordno, o.total_amount AS amt, (SELECT count(*) FROM order_line_items x WHERE x.order_id=o.order_id) AS items FROM orders o ORDER BY o.order_date DESC) r),'monthly',(SELECT json_agg(m) FROM (SELECT to_char(date_trunc('month',order_date),'YYYY-MM') AS ym, round(sum(total_amount),2) AS spent, count(*) AS orders FROM orders GROUP BY 1 ORDER BY 1) m)) AS data;",
-        "options": {}
-      },
-      "notes": "Select your existing 'Postgres account' credential."
-    },
-    {
-      "id": "ddg00036-0000-4000-8000-000000000036",
-      "name": "Publish to app",
-      "type": "n8n-nodes-base.github",
-      "typeVersion": 1.1,
-      "position": [
-        880,
-        200
-      ],
-      "parameters": {
-        "resource": "file",
-        "operation": "edit",
-        "owner": {
+        "workflowId": {
           "__rl": true,
-          "value": "deelan90",
-          "mode": "name"
+          "value": "8ND35G0qKSvq3iiH",
+          "mode": "list",
+          "cachedResultName": "DDG — Publish Dashboard"
         },
-        "repository": {
-          "__rl": true,
-          "value": "ddg-grocery",
-          "mode": "name"
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
         },
-        "filePath": "data.json",
-        "fileContent": "={{ JSON.stringify($json.data) }}",
-        "commitMessage": "Receipt scanned"
+        "options": {
+          "waitForSubWorkflow": true
+        }
       },
-      "notes": "Reuse the GitHub credential from your dashboard publish workflow."
+      "notes": "Runs your DDG — Publish Dashboard workflow."
     }
   ],
   "connections": {
@@ -287,17 +273,6 @@
       ]
     },
     "Saved": {
-      "main": [
-        [
-          {
-            "node": "Rebuild data",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Rebuild data": {
       "main": [
         [
           {

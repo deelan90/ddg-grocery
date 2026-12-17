@@ -882,6 +882,8 @@ function addToCart(n,p){const ex=cart.find(c=>c.name===n);if(ex){ex.qty++;}else 
 function setLine(i,k,v){cart[i][k]=k==='name'?v.trim():Math.max(0,+v||0);renderAdd();}
 function clearScan(){cart=[];SHOP={date:'',store:'',total:0};SCAN=null;renderAdd();}
 
+/* Remembers the name you settled on for each receipt line, so you only fix it once. */
+const rcptKey=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 async function scanReceipt(files){
   files=[...files].slice(0,4);if(!files.length)return;
   const say=(msg,bad)=>{SCAN={busy:!bad,msg,bad:!!bad};if(state.view==='add')renderAdd();};
@@ -903,16 +905,16 @@ async function scanReceipt(files){
     if(!r){
       const pre=why?'n8n couldn\'t read it ('+why+'). ':'';
       say(pre+'Reading on this device…');
-      r=parseReceiptText(await readOnDevice(pics,p=>{const el=document.getElementById('scanmsg');if(el)el.textContent=pre+'Reading on this device… '+Math.round(p*100)+'%';}));
+      r=await readOnDevice(pics,(p,n)=>{const el=document.getElementById('scanmsg');if(el)el.textContent=pre+(n>1?'Checking again':'Reading on this device')+'… '+Math.round(p*100)+'%';});
       how=pre+'Read on this device, which makes more mistakes, so check each line.';
     }
     const items=(r.items||[]).filter(i=>i&&i.name&&+i.total>=0);
     if(!items.length)return say('I couldn\'t find any products. Lay the receipt flat, fill the frame, avoid shadows, and try again.',true);
-    cart=items.map(i=>{const qty=+i.qty>0?+i.qty:1,k=knownFor(i.match)||matchProduct(i.name,known().list);
-      return{name:k?k.label:String(i.name).slice(0,120),raw:i.raw||i.name,qty,unit:i.unit==='kg'?'kg':'ea',price:i.total/qty,category:i.category||'Pantry'};});
+    const st=String(r.store||''),cat=/cabbage patch/i.test(st)?'Fruit & Vegetables':/butcher/i.test(st)?'Meat & Seafood':'Pantry',names=store.get('rcpt_names',{});
+    cart=items.map(i=>{const qty=+i.qty>0?+i.qty:1,mine=names[rcptKey(i.raw)],k=knownFor(mine)||knownFor(i.match)||(mine?null:matchProduct(i.name,known().list));
+      return{name:k?k.label:mine||String(i.name).slice(0,120),raw:i.raw||i.name,qty,unit:i.unit==='kg'?'kg':'ea',price:i.total/qty,category:i.category||cat};});
     const today=localISO(new Date()),dateOk=/^\d{4}-\d\d-\d\d$/.test(r.date||'')&&r.date<=today;
-    const st=String(r.store||'');
-    SHOP={receipt:true,date:dateOk?r.date:'',store:/coles/i.test(st)?'Coles in-store':st||'Other',total:Math.max(0,+r.total||0)};
+    SHOP={receipt:true,date:dateOk?r.date:'',store:storeName(st)||st||'Other',total:Math.max(0,+r.total||0)};
     SCAN={busy:false,bad:!dateOk,msg:(how?how+' ':'')+(dateOk?'':'I couldn\'t read the date, so add it below.')};
     renderAdd();
   }catch(e){say('That didn\'t work: '+(e&&e.message||e),true);}
@@ -964,6 +966,7 @@ async function saveShop(){
   const twin=rc&&D.orders.find(o=>o.d===date&&Math.abs(o.amt-total)<.005);
   if(twin){if(!confirm('You already have a '+money(total)+' shop on '+fmtD(date)+'. Save this one as well?'))return;rec.force=true;}
   const all=store.get('manual_orders',[]);all.push(rec);store.set('manual_orders',all);
+  if(rc){const n=store.get('rcpt_names',{});cart.forEach(c=>{if(c.raw&&c.raw!=='added by you')n[rcptKey(c.raw)]=c.name;});store.set('rcpt_names',n);}
   cart=[];SHOP={date:'',store:'',total:0};SCAN=null;D=deriveFromRaw(RAW);go('dash');
   if((await sendShop(rec)).ok){putShop(rec);D=deriveFromRaw(RAW);render();}
 }
