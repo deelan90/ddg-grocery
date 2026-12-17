@@ -10,6 +10,7 @@
 
   /* ---- text of a receipt -> { store, date, total, items[] } ---- */
   const STORES = [[/coles/i, 'Coles in-store'], [/woolworths|woolies/i, 'Woolworths'], [/\baldi\b/i, 'Aldi'], [/\biga\b/i, 'IGA'], [/cabbage\s*patch/i, 'Cabbage Patch (Deagon)'], [/butcher|meats?\b/i, 'Butcher']];
+  g.storeName = t => (STORES.find(x => x[0].test(String(t || ''))) || [])[1] || '';
   const SKIP = /^\W*(?:\d+\s+)?(number of items|no\.? of items|items?\s*:|pos\s?\d|sub\s*-?\s*total|total|eft|eftpos|visa|master\s*card|amex|debit|credit|change|gst|tax|rounding|fly\s*buys|everyday rewards|card|cash|balance|you saved|saving|amount|purchase|abn|ph\b|phone|receipt|invoice|store|served|serve|register|reg\b|date|time|aud|approved|auth|ref\b|description|thank)/i;
 
   g.parseReceiptText = function (text, today) {

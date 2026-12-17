@@ -914,7 +914,7 @@ async function scanReceipt(files){
     cart=items.map(i=>{const qty=+i.qty>0?+i.qty:1,mine=names[rcptKey(i.raw)],k=knownFor(mine)||knownFor(i.match)||(mine?null:matchProduct(i.name,known().list));
       return{name:k?k.label:mine||String(i.name).slice(0,120),raw:i.raw||i.name,qty,unit:i.unit==='kg'?'kg':'ea',price:i.total/qty,category:i.category||cat};});
     const today=localISO(new Date()),dateOk=/^\d{4}-\d\d-\d\d$/.test(r.date||'')&&r.date<=today;
-    SHOP={receipt:true,date:dateOk?r.date:'',store:/coles/i.test(st)?'Coles in-store':st||'Other',total:Math.max(0,+r.total||0)};
+    SHOP={receipt:true,date:dateOk?r.date:'',store:storeName(st)||st||'Other',total:Math.max(0,+r.total||0)};
     SCAN={busy:false,bad:!dateOk,msg:(how?how+' ':'')+(dateOk?'':'I couldn\'t read the date, so add it below.')};
     renderAdd();
   }catch(e){say('That didn\'t work: '+(e&&e.message||e),true);}
