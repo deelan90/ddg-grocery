@@ -1,5 +1,5 @@
 /* Double D Grocery service worker */
-const CACHE = 'ddg-v4';
+const CACHE = 'ddg-v5';
 const NOTIF_CACHE = 'ddg-notif'; // reminder state — must survive cache clean-up below
 const SHELL = ['./', './index.html', './notify-core.js', './receipt.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-180.png'];
 importScripts('notify-core.js');
