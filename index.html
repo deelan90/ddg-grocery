@@ -731,6 +731,8 @@ function toggleSnooze(n){snoozeFor(n,14);}
 function restocked(){return store.get('ddg_restocked_v1',{})}
 function markBought(n){const s=restocked();s[n]=new Date().toISOString().slice(0,10);store.set('ddg_restocked_v1',s);render();}
 function withUrg(b){const rb=restocked()[b.name];const base=new Date(b.last_bought);const eff=(rb&&new Date(rb)>base)?new Date(rb):base;const ds=daysBetween(eff,new Date());const pct=b.avg_days>0?ds/b.avg_days*100:0;return {...b,ds,pct:Math.round(pct*10)/10,over:ds-Math.round(b.avg_days),reset:!!(rb&&new Date(rb)>base)};}
+/* Skipped for 2+ of its usual gaps (and 2+ months): you've stopped buying it, or Coles renamed it. */
+function isStale(u){return u.avg_days>0&&u.ds>Math.max(60,u.avg_days*2);}
 function segColor(p){return p>=200?'var(--crit)':p>=100?'var(--over)':p>=75?'var(--due)':'var(--ok)';}
 /* ---------- nav ---------- */
 const drawer=$('#drawer'),scrim=$('#scrim');
@@ -793,17 +795,28 @@ function toggleCat(cat){
   requestAnimationFrame(()=>{panel.style.height=panel.scrollHeight+'px';panel.style.opacity='1';});
   setTimeout(()=>{panel.style.height='auto';},260);
 }
+/* Next shop cost, built from the item timers: everything due by the next shop, at what you usually spend on it.
+   Buying an item resets its timer, so it drops out of this total until it's due again. */
+function nextShopCost(next){
+  const ahead=Math.max(0,daysBetween(new Date(),next));
+  const cost={};D.inv.forEach(p=>{if(p.avg_cost>0)cost[p.name]=p.avg_cost;});
+  const due=D.burn.map(withUrg).filter(b=>!isDown(b.name)&&!isStray(b.name)&&b.avg_days>0&&(b.seen||0)>=3&&!isStale(b)&&(b.ds+ahead)/b.avg_days*100>=85);
+  let total=0,priced=0;
+  due.forEach(b=>{const c=cost[b.name]||(priceFor(b.name)||{}).now;if(c>0){total+=c;priced++;}});
+  return {total:Math.round(total*100)/100,count:due.length,priced};
+}
 function renderDash(){
   CATPANEL={};
-  const burn=D.burn.map(withUrg).filter(b=>!isDown(b.name)&&!isStray(b.name));
-  // Hero forecast = the big planned online shop only; in-store top-ups are excluded so the fortnightly number stays meaningful.
+  const burn=D.burn.map(withUrg).filter(b=>!isDown(b.name)&&!isStray(b.name)&&!isStale(b));
+  // Next shop DATE comes from your online Coles orders; the AMOUNT comes from the item timers (nextShopCost).
   const online=D.orders.filter(o=>o.src==='coles'&&!String(o.ordno||'').toUpperCase().startsWith('INSTORE'));
   const fc=forecast(online.length>=6?online:D.orders);
   const lastReal=online.slice().sort((a,b)=>new Date(b.d)-new Date(a.d))[0]||D.orders.find(o=>o.src!=='manual')||D.orders[0];const lastAmt=lastReal?lastReal.amt:0;
-  const amt=fc?fc.amount:0;const delta=Math.round(amt-lastAmt);
+  const next=fc?fc.next:new Date(Date.now()+14*86400000),est=nextShopCost(next);
+  const amt=est.total;const delta=Math.round(amt-lastAmt);
   const dCol=delta<=0?'var(--pri)':'var(--over)';const dArr=delta<0?'south_east':delta>0?'north_east':'trending_flat';
-  const dTxt=!fc?'not enough history yet':delta<0?`about ${money0(-delta)} less than your last shop (${money0(lastAmt)})`:delta>0?`about ${money0(delta)} more than your last shop (${money0(lastAmt)})`:`about the same as last shop`;
-  const hero=`<div class="hero"><div class="hl">NEXT FORTNIGHTLY SHOP</div><div class="hamt">${fc?'~'+money0(amt):'—'}</div><div class="hd" style="color:${dCol}"><span class="material-symbols-outlined" style="font-size:18px">${dArr}</span> ${dTxt}</div><div class="mut" style="font-size:12.5px;margin-top:8px">${fc?'expected around '+fmtD(fc.next)+' · you shop about every '+fc.gap+' days':''}</div></div>`;
+  const dTxt=!est.count?'nothing due before your next shop':!lastAmt?'':delta<0?`about ${money0(-delta)} less than your last shop (${money0(lastAmt)})`:delta>0?`about ${money0(delta)} more than your last shop (${money0(lastAmt)})`:`about the same as last shop`;
+  const hero=`<div class="hero"><div class="hl">NEXT FORTNIGHTLY SHOP</div><div class="hamt">${est.count?'~'+money0(amt):'—'}</div><div class="hd" style="color:${dCol}"><span class="material-symbols-outlined" style="font-size:18px">${dArr}</span> ${dTxt}</div><div class="mut" style="font-size:12.5px;margin-top:8px">${est.count} item${est.count!==1?'s':''} due by ${fmtD(next)}${fc?' · you shop about every '+fc.gap+' days':''}${est.priced<est.count?' · '+(est.count-est.priced)+' without a price':''}</div></div>`;
   const compact=state.density==='compact';
   const attn=burn.filter(b=>b.pct>=70);
   const byCat={};attn.forEach(b=>{(byCat[b.category]=byCat[b.category]||[]).push(b);});
@@ -1016,7 +1029,7 @@ function toggleCheck(n){const c=store.get('ddg_list_checked',{});if(c[n])delete 
 function finishShop(){const c=store.get('ddg_list_checked',{});const r=restocked();const t=new Date().toISOString().slice(0,10);Object.keys(c).forEach(n=>{r[n]=t;});store.set('ddg_restocked_v1',r);store.set('ddg_list_checked',{});render();}
 function renderList(){
   const checked=store.get('ddg_list_checked',{});
-  const items=D.burn.map(withUrg).filter(b=>!isDown(b.name)&&!isStray(b.name)&&b.pct>=85).sort((a,b)=>b.pct-a.pct);
+  const items=D.burn.map(withUrg).filter(b=>!isDown(b.name)&&!isStray(b.name)&&!isStale(b)&&b.pct>=85).sort((a,b)=>b.pct-a.pct);
   const byCat={};items.forEach(b=>{(byCat[b.category]=byCat[b.category]||[]).push(b);});
   const cats=Object.entries(byCat).sort((a,b)=>b[1].length-a[1].length);
   let priced=0,total=0,unchecked=0;
@@ -1079,7 +1092,7 @@ function notifSupported(){return 'Notification' in window&&'serviceWorker' in na
 async function nBase(){return (await navigator.serviceWorker.ready).scope;}
 // Same forecast the dashboard hero uses: planned online shops only.
 function nextShop(){const online=D.orders.filter(o=>o.src==='coles'&&!String(o.ordno||'').toUpperCase().startsWith('INSTORE'));return forecast(online.length>=6?online:D.orders);}
-function dueNow(){return D.burn.map(withUrg).filter(b=>!isDown(b.name)&&!isStray(b.name)&&b.pct>=85).sort((a,b)=>b.pct-a.pct);}
+function dueNow(){return D.burn.map(withUrg).filter(b=>!isDown(b.name)&&!isStray(b.name)&&!isStale(b)&&b.pct>=85).sort((a,b)=>b.pct-a.pct);}
 // Saves the latest plan where the service worker can read it too.
 async function syncPlan(){
   const c=notifCfg(),fc=nextShop(),due=dueNow();
